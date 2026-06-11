@@ -19,6 +19,7 @@ from scipy.signal import resample_poly
 
 from .schema import DetectionDocument
 from .synth import synthesize_to_fit
+from .wsola import MAX_COMPRESS_RATIO, wsola_to_length
 
 CROSSFADE_S = 0.010
 ZERO_CROSS_SEARCH_S = 0.010
@@ -28,6 +29,10 @@ LOUDNESS_CONTEXT_S = 3.0
 SILENCE_FLOOR_LUFS = -55.0
 FALLBACK_INSERT_LUFS = -30.0
 PEAK_CEILING = 0.84  # ≈ -1.5 dBFS
+# Cap on loudness matching: a measurement gone wrong must not blast or bury
+# the inserted word.
+MAX_GAIN_DB = 18.0
+MAX_EXPAND_S = 0.35
 
 
 @dataclass
@@ -39,14 +44,24 @@ class SpliceReport:
     end_s: float
     gain_db: float
     tts_fit: float  # tts duration / gap duration after speed fitting
+    squeeze: float  # extra WSOLA compression applied on top (1.0 = none)
     truncated: bool
 
 
 def _expand_into_quiet(
-    mono: np.ndarray, s: int, e: int, sr: int, max_expand_s: float = 0.25
+    mono: np.ndarray,
+    s: int,
+    e: int,
+    sr: int,
+    lo_limit: int = 0,
+    hi_limit: int | None = None,
+    max_expand_s: float = MAX_EXPAND_S,
 ) -> tuple[int, int]:
     """Grow the splice region over adjacent near-silence, giving the inserted
-    word more room before any speed-up or truncation is needed."""
+    word more room before any squeeze or truncation is needed. lo_limit /
+    hi_limit fence the expansion off from neighboring splice regions."""
+    if hi_limit is None:
+        hi_limit = len(mono)
     win = max(1, int(0.010 * sr))
     ctx_lo, ctx_hi = max(0, s - sr), min(len(mono), e + sr)
     ctx_rms = float(np.sqrt(np.mean(mono[ctx_lo:ctx_hi] ** 2))) or 1.0
@@ -54,13 +69,13 @@ def _expand_into_quiet(
     limit = int(max_expand_s * sr)
 
     grown = 0
-    while grown < limit and s - win >= 0:
+    while grown < limit and s - win >= lo_limit:
         if np.sqrt(np.mean(mono[s - win : s] ** 2)) >= quiet:
             break
         s -= win
         grown += win
     grown = 0
-    while grown < limit and e + win <= len(mono):
+    while grown < limit and e + win <= hi_limit:
         if np.sqrt(np.mean(mono[e : e + win] ** 2)) >= quiet:
             break
         e += win
@@ -124,9 +139,16 @@ def splice_replacements(
     )
     fade = int(CROSSFADE_S * sr)
 
-    for det in active:
+    last_insert_end = 0
+    for i, det in enumerate(active):
         replacement = doc.replacements.get(det.name, "the person")
-        s, e = _expand_into_quiet(mono, int(det.start * sr), int(det.end * sr), sr)
+        # Fence the expansion: never grow into the previous insert or the
+        # next detection's own region.
+        hi_limit = int(active[i + 1].start * sr) if i + 1 < len(active) else n_samples
+        s, e = _expand_into_quiet(
+            mono, int(det.start * sr), int(det.end * sr), sr,
+            lo_limit=last_insert_end, hi_limit=min(hi_limit, n_samples),
+        )
         s = _snap_to_zero_crossing(mono, s, sr)
         e = _snap_to_zero_crossing(mono, e, sr)
         if e <= s or s < 0 or e > n_samples:
@@ -140,6 +162,19 @@ def splice_replacements(
             clip = resample_poly(clip, sr, tts_sr).astype(np.float32)
         tts_fit = (len(clip) / sr) / gap_s if gap_s > 0 else 0.0
 
+        # Whatever still doesn't fit after the TTS speed cap gets squeezed
+        # with WSOLA (pitch-preserving), so words keep their endings instead
+        # of being fade-trimmed.
+        squeeze = 1.0
+        if len(clip) > gap:
+            ratio = len(clip) / gap
+            if ratio <= MAX_COMPRESS_RATIO:
+                clip = wsola_to_length(clip, gap, sr)
+            else:
+                ratio = MAX_COMPRESS_RATIO
+                clip = wsola_to_length(clip, int(len(clip) / MAX_COMPRESS_RATIO), sr)
+            squeeze = ratio
+
         # Match the insert's loudness to its surroundings.
         ctx = int(LOUDNESS_CONTEXT_S * sr)
         context = np.concatenate([audio[max(0, s - ctx) : s], audio[e : min(n_samples, e + ctx)]])
@@ -151,6 +186,7 @@ def splice_replacements(
             gain_db = ctx_lufs - clip_lufs
         else:
             gain_db = FALLBACK_INSERT_LUFS - clip_lufs
+        gain_db = float(np.clip(gain_db, -MAX_GAIN_DB, MAX_GAIN_DB))
         clip = clip * (10.0 ** (gain_db / 20.0))
         peak = float(np.max(np.abs(clip))) if len(clip) else 0.0
         if peak > PEAK_CEILING:
@@ -166,6 +202,7 @@ def splice_replacements(
             insert[:f] = audio[s : s + f] * (1.0 - ramp) + insert[:f] * ramp
             insert[-f:] = audio[e - f : e] * ramp[::-1] + insert[-f:] * (1.0 - ramp[::-1])
         audio[s:e] = insert
+        last_insert_end = e
 
         reports.append(
             SpliceReport(
@@ -176,6 +213,7 @@ def splice_replacements(
                 end_s=e / sr,
                 gain_db=round(gain_db, 2),
                 tts_fit=round(tts_fit, 3),
+                squeeze=round(squeeze, 3),
                 truncated=truncated,
             )
         )

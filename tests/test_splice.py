@@ -58,3 +58,79 @@ def test_splice_preserves_length_and_replaces_region(tmp_path, monkeypatch):
     mid = out[int(2.15 * sr) : int(2.35 * sr), 0]
     orig_mid = audio[int(2.15 * sr) : int(2.35 * sr)]
     assert not np.allclose(mid, orig_mid, atol=0.01)
+
+
+def oversized_tts(text, target_duration, **kwargs):
+    # 20% longer than the gap even after the synth speed cap
+    sr = 24000
+    n = int(target_duration * 1.2 * sr)
+    t = np.arange(n) / sr
+    return (0.3 * np.sin(2 * np.pi * 440 * t)).astype(np.float32), sr
+
+
+def test_oversized_clip_is_squeezed_not_truncated(tmp_path, monkeypatch):
+    monkeypatch.setattr(splice, "synthesize_to_fit", oversized_tts)
+    sr = 48000
+    dur = 5.0
+    t = np.arange(int(dur * sr)) / sr
+    audio = (0.2 * np.sin(2 * np.pi * 200 * t)).astype(np.float32)
+    wav_in = tmp_path / "in.wav"
+    sf.write(wav_in, audio, sr)
+
+    doc = DetectionDocument(source="x", audio_index=0, sample_rate=sr, duration=dur)
+    doc.detections = [Detection(0, "John", "John", 2.0, 2.5, 0.9, "…")]
+    doc.replacements = {"John": "the teacher"}
+
+    reports = splice.splice_replacements(wav_in, doc, tmp_path / "out.wav")
+    assert len(reports) == 1
+    assert reports[0].squeeze > 1.0
+    assert not reports[0].truncated
+
+
+def test_neighboring_detections_do_not_overlap(tmp_path, monkeypatch):
+    monkeypatch.setattr(splice, "synthesize_to_fit", fake_tts)
+    sr = 48000
+    dur = 6.0
+    n = int(dur * sr)
+    t = np.arange(n) / sr
+    audio = (0.2 * np.sin(2 * np.pi * 200 * t)).astype(np.float32)
+    # quiet stretch between the two names tempts both expansions
+    audio[int(2.5 * sr) : int(2.9 * sr)] *= 0.01
+    wav_in = tmp_path / "in.wav"
+    sf.write(wav_in, audio, sr)
+
+    doc = DetectionDocument(source="x", audio_index=0, sample_rate=sr, duration=dur)
+    doc.detections = [
+        Detection(0, "John", "John", 2.0, 2.5, 0.9, "…"),
+        Detection(1, "Mary", "Mary", 2.9, 3.4, 0.9, "…"),
+    ]
+    doc.replacements = {"John": "the teacher", "Mary": "the boss"}
+
+    reports = splice.splice_replacements(wav_in, doc, tmp_path / "out.wav")
+    assert len(reports) == 2
+    assert reports[0].end_s <= reports[1].start_s + 1e-6
+
+
+def quiet_tts(text, target_duration, **kwargs):
+    sr = 24000
+    n = max(1, int(target_duration * 0.8 * sr))
+    t = np.arange(n) / sr
+    # absurdly quiet insert: unclamped loudness match would need ~+40 dB
+    return (0.002 * np.sin(2 * np.pi * 440 * t)).astype(np.float32), sr
+
+
+def test_gain_is_clamped(tmp_path, monkeypatch):
+    monkeypatch.setattr(splice, "synthesize_to_fit", quiet_tts)
+    sr = 48000
+    dur = 5.0
+    t = np.arange(int(dur * sr)) / sr
+    audio = (0.6 * np.sin(2 * np.pi * 200 * t)).astype(np.float32)
+    wav_in = tmp_path / "in.wav"
+    sf.write(wav_in, audio, sr)
+
+    doc = DetectionDocument(source="x", audio_index=0, sample_rate=sr, duration=dur)
+    doc.detections = [Detection(0, "John", "John", 2.0, 2.5, 0.9, "…")]
+    doc.replacements = {"John": "the teacher"}
+
+    reports = splice.splice_replacements(wav_in, doc, tmp_path / "out.wav")
+    assert abs(reports[0].gain_db) <= splice.MAX_GAIN_DB + 1e-6

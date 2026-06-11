@@ -136,8 +136,9 @@ def cmd_apply(args: argparse.Namespace) -> int:
         )
         for r in reports:
             note = " [truncated]" if r.truncated else ""
+            squeeze = f", squeeze {r.squeeze:.2f}x" if r.squeeze > 1.0 else ""
             print(f"  {r.start_s:8.2f}s  {r.name} -> \"{r.replacement}\" "
-                  f"(gain {r.gain_db:+.1f} dB, fit {r.tts_fit:.2f}){note}")
+                  f"(gain {r.gain_db:+.1f} dB, fit {r.tts_fit:.2f}{squeeze}){note}")
         export(info, Path(tmp) / "edited.wav", out, audio_index=doc.audio_index)
 
     print(f"\nwrote {out}")
