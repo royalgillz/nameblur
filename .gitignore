@@ -1,0 +1,30 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+
+# Local tooling (dev ffmpeg binaries etc.)
+tools/
+
+# ML models and voices (downloaded at runtime, too big for git)
+models/
+
+# Media: user samples, generated test corpus, pipeline output
+samples/
+testdata/
+output/
+*.wav
+*.mp4
+*.mkv
+*.mov
+*.mp3
+*.flac
+
+# OS noise
+Thumbs.db
+.DS_Store
