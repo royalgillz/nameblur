@@ -78,6 +78,14 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         print(f"{len(transcript.words)} aligned words in {len(transcript.segments)} segments "
               f"({transcript.language})")
 
+        dictionary: list[tuple[str, list[str]]] = []
+        if not args.no_dictionary:
+            from .namedict import load_entries
+
+            dictionary = [(e.name, e.aliases) for e in load_entries()]
+            if dictionary:
+                print(f"name dictionary: {len(dictionary)} entries")
+
         print("detecting person names...")
         doc = detect_names(
             transcript,
@@ -86,6 +94,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
             sample_rate=stream.sample_rate,
             duration=info.duration,
             threshold=args.threshold,
+            dictionary=dictionary,
         )
 
     out = Path(args.output) if args.output else Path(args.input).with_suffix(".detections.json")
@@ -93,8 +102,9 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     checkpoint.discard()  # the partial transcript has served its purpose
     print(f"\n{len(doc.detections)} detections across {len(doc.replacements)} unique names:")
     for name, repl in doc.replacements.items():
-        count = sum(1 for d in doc.detections if d.name == name)
-        print(f"  {name} ({count}x) -> \"{repl}\"")
+        dets = [d for d in doc.detections if d.name == name]
+        sources = sorted({d.source for d in dets})
+        print(f"  {name} ({len(dets)}x, via {'/'.join(sources)}) -> \"{repl}\"")
     print(f"\nwrote {out}\nReview/edit it, then run: nameblur apply \"{args.input}\" \"{out}\"")
     return 0
 
@@ -134,6 +144,46 @@ def cmd_apply(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_names(args: argparse.Namespace) -> int:
+    from .namedict import NameEntry, dictionary_path, load_entries, save_entries
+
+    entries = load_entries()
+
+    if args.names_command == "list":
+        if not entries:
+            print(f"name dictionary is empty ({dictionary_path()})")
+            return 0
+        print(f"name dictionary ({dictionary_path()}):")
+        for e in entries:
+            alias_note = f"  (aliases: {', '.join(e.aliases)})" if e.aliases else ""
+            print(f"  {e.name}{alias_note}")
+        return 0
+
+    if args.names_command == "add":
+        existing = next((e for e in entries if e.name.lower() == args.name.lower()), None)
+        if existing is not None:
+            for alias in args.alias:
+                if alias.lower() not in (a.lower() for a in existing.aliases):
+                    existing.aliases.append(alias)
+            print(f"updated \"{existing.name}\"")
+        else:
+            entries.append(NameEntry(name=args.name, aliases=list(args.alias)))
+            print(f"added \"{args.name}\"")
+        save_entries(entries)
+        return 0
+
+    if args.names_command == "remove":
+        kept = [e for e in entries if e.name.lower() != args.name.lower()]
+        if len(kept) == len(entries):
+            print(f"\"{args.name}\" not in the dictionary")
+            return 1
+        save_entries(kept)
+        print(f"removed \"{args.name}\"")
+        return 0
+
+    raise AssertionError(f"unhandled names command {args.names_command}")
+
+
 def main(argv: list[str] | None = None) -> int:
     _setup_environment()
     parser = argparse.ArgumentParser(prog="nameblur",
@@ -150,6 +200,8 @@ def main(argv: list[str] | None = None) -> int:
                       help="target transcription chunk length for long files (default: 10)")
     p_an.add_argument("--no-resume", action="store_true",
                       help="ignore any partial transcript left by an interrupted run")
+    p_an.add_argument("--no-dictionary", action="store_true",
+                      help="skip the persistent user name dictionary")
     p_an.set_defaults(func=cmd_analyze)
 
     p_ap = sub.add_parser("apply", help="synthesize, splice and export using a detections JSON")
@@ -158,6 +210,17 @@ def main(argv: list[str] | None = None) -> int:
     p_ap.add_argument("-o", "--output")
     p_ap.add_argument("--voice", help="kokoro voice id (default: af_sarah)")
     p_ap.set_defaults(func=cmd_apply)
+
+    p_nm = sub.add_parser("names", help="manage the persistent user name dictionary")
+    nm_sub = p_nm.add_subparsers(dest="names_command", required=True)
+    nm_sub.add_parser("list", help="show all dictionary entries")
+    p_add = nm_sub.add_parser("add", help="add a name (or aliases to an existing one)")
+    p_add.add_argument("name")
+    p_add.add_argument("--alias", action="append", default=[],
+                       help="alternate spelling/nickname; repeatable")
+    p_rm = nm_sub.add_parser("remove", help="remove a name")
+    p_rm.add_argument("name")
+    p_nm.set_defaults(func=cmd_names)
 
     args = parser.parse_args(argv)
     return args.func(args)

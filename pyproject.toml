@@ -12,6 +12,8 @@ dependencies = [
     "numpy>=2",
     "soundfile>=0.13",
     "pyloudnorm>=0.2.0,<0.3",
+    "rapidfuzz>=3.14.5,<4",
+    "nicknames>=1.0.1,<2",
     "truststore>=0.10.4,<0.11",
 ]
 

@@ -38,6 +38,7 @@ class Detection:
     confidence: float
     context: str  # surrounding transcript text, for review
     apply: bool = True  # reviewer can switch off individual detections
+    source: str = "ner"  # what found it: ner | dictionary | nickname | fuzzy
 
 
 @dataclass

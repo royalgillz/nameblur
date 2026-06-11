@@ -51,6 +51,7 @@ def detect_names(
     duration: float,
     model_name: str = DEFAULT_GLINER_MODEL,
     threshold: float = DEFAULT_THRESHOLD,
+    dictionary: list[tuple[str, list[str]]] | None = None,
 ) -> DetectionDocument:
     from gliner import GLiNER
 
@@ -97,6 +98,12 @@ def detect_names(
                 )
             )
             det_id += 1
+
+    # Second pass: possessives, nicknames, misspellings and user-dictionary
+    # names that the NER model missed. Also merges adjacent same-name spans.
+    from .fuzzy import augment_detections
+
+    augment_detections(doc, transcript, dictionary or [])
 
     doc.assign_default_replacements()
     return doc
