@@ -17,12 +17,39 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 BOUNDARY_PAD_S = 0.04
 
 
+# GLiNER labels these "person" in conversational speech, but they are not
+# names. Confidence does not separate them (pronouns can score higher than
+# real names), so they are filtered outright.
+PRONOUNS = frozenset(
+    "i you we me it he she they us him her them myself yourself everyone "
+    "everybody someone somebody anyone anybody nobody sir ma'am madam "
+    "mister".split()
+)
+# Stripped from the front of names ("Mr. William" -> "William"); dropped
+# entirely when nothing follows ("Nurse", "Doctor").
+HONORIFICS = frozenset(
+    "mr mrs ms mx miss dr prof rev fr sgt capt lt col gen det sen rep "
+    "mister doctor nurse professor officer judge coach pastor father "
+    "brother sister aunt uncle".split()
+)
+
+
 def canonical_name(text: str) -> str:
-    """ "John's," -> "John" — groups surface variants of one name."""
+    """ "Mr. John's," -> "John" — groups surface variants of one name.
+    Returns "" for things that are not usable as a name (pronouns, bare
+    honorifics, digit strings)."""
     t = re.sub(r"[\"'‘’“”.,!?;:]+$", "", text.strip())
     t = re.sub(r"(?:'s|’s)$", "", t, flags=re.IGNORECASE)
     t = re.sub(r"^[\"'‘’“”]+", "", t)
-    return t.strip().title()
+    tokens = t.split()
+    while tokens and tokens[0].rstrip(".").lower() in HONORIFICS:
+        tokens = tokens[1:]
+    t = " ".join(tokens).strip()
+    if not t or not any(c.isalpha() for c in t):
+        return ""
+    if t.lower() in PRONOUNS:
+        return ""
+    return t.title()
 
 
 def _segment_text_with_offsets(words: list[Word]) -> tuple[str, list[tuple[int, int]]]:
@@ -74,6 +101,9 @@ def detect_names(
         entities = model.predict_entities(text, labels=["person"], threshold=threshold)
 
         for ent in entities:
+            name = canonical_name(ent["text"])
+            if not name:
+                continue  # pronoun, bare honorific or digit string
             # All aligned words overlapping the entity's char span.
             hit = [
                 w
@@ -89,7 +119,7 @@ def detect_names(
             doc.detections.append(
                 Detection(
                     id=det_id,
-                    name=canonical_name(ent["text"]),
+                    name=name,
                     matched_text=ent["text"],
                     start=round(max(0.0, start - BOUNDARY_PAD_S), 3),
                     end=round(min(duration, end + BOUNDARY_PAD_S), 3),

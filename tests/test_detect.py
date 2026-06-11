@@ -13,6 +13,19 @@ from nameblur.transcribe import Word
         ('"Mary!"', "Mary"),
         ("o'brien", "O'Brien"),
         ("ANNA.", "Anna"),
+        # honorifics are stripped; bare ones are not names at all
+        ("Mr. William", "William"),
+        ("Dr. Smith's", "Smith"),
+        ("Nurse Johnson", "Johnson"),
+        ("Nurse", ""),
+        ("Doctor", ""),
+        # pronouns and digit strings are not names (GLiNER mislabels these
+        # in conversational speech)
+        ("I", ""),
+        ("You", ""),
+        ("it", ""),
+        ("Sir", ""),
+        ("787-543-0440", ""),
     ],
 )
 def test_canonical_name(raw, expected):

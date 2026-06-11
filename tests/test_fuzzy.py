@@ -150,6 +150,36 @@ def test_existing_detections_not_duplicated():
     assert len(doc.detections) == 1
 
 
+def test_partial_names_fold_into_full_name():
+    tr = make_transcript(
+        [["Ryan", "Ortiz", "called"], ["then", "Ryan", "answered", "again"]]
+    )
+    doc = make_doc(tr, [])
+    ryan_ortiz = Detection(id=0, name="Ryan Ortiz", matched_text="Ryan Ortiz",
+                           start=0.0, end=0.9, confidence=0.9, context="")
+    lone_ryan = Detection(id=1, name="Ryan", matched_text="Ryan",
+                          start=2.0, end=2.4, confidence=0.6, context="")
+    doc.detections = [ryan_ortiz, lone_ryan]
+    augment_detections(doc, tr, [])
+    assert {d.name for d in doc.detections} == {"Ryan Ortiz"}
+
+
+def test_ambiguous_partial_name_stays_split():
+    doc = DetectionDocument(source="x", audio_index=0, sample_rate=16000, duration=20.0)
+    doc.detections = [
+        Detection(id=0, name="Ryan Ortiz", matched_text="Ryan Ortiz",
+                  start=0.0, end=0.9, confidence=0.9, context=""),
+        Detection(id=1, name="Ryan Gill", matched_text="Ryan Gill",
+                  start=5.0, end=5.9, confidence=0.9, context=""),
+        Detection(id=2, name="Ryan", matched_text="Ryan",
+                  start=10.0, end=10.4, confidence=0.6, context=""),
+    ]
+    from nameblur.fuzzy import fold_canonicals
+
+    fold_canonicals(doc.detections)
+    assert any(d.name == "Ryan" for d in doc.detections)
+
+
 def test_replacements_cover_augmented_names():
     tr = make_transcript([["meeting", "with", "Sehajdeep", "tomorrow"]])
     doc = make_doc(tr, [])

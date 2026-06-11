@@ -91,6 +91,22 @@ def build_targets(
     return targets
 
 
+def fold_canonicals(detections: list[Detection]) -> None:
+    """Fold partial-name canonicals into the full name ("Ryan" -> "Ryan
+    Ortiz") so one person keeps one replacement throughout. Only when the
+    token maps to exactly one multi-word name — ambiguity stays split."""
+    multi = {d.name for d in detections if " " in d.name}
+    single = {d.name for d in detections if " " not in d.name}
+    mapping: dict[str, str] = {}
+    for name in single:
+        owners = {m for m in multi if name.lower() in (t.lower() for t in m.split())}
+        if len(owners) == 1:
+            mapping[name] = owners.pop()
+    for det in detections:
+        if det.name in mapping:
+            det.name = mapping[det.name]
+
+
 def _sentence_initial_flags(words: list[Word]) -> list[bool]:
     flags: list[bool] = []
     prev: Word | None = None
@@ -190,6 +206,7 @@ def augment_detections(
 ) -> int:
     """Add dictionary/nickname/fuzzy matches to doc.detections, merge adjacent
     spans and re-number. Returns how many new detections the sweep added."""
+    fold_canonicals(doc.detections)
     ner_names = sorted({d.name for d in doc.detections})
     targets = build_targets(ner_names, dictionary)
     if not targets:
