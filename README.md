@@ -9,20 +9,27 @@ nothing is uploaded anywhere.
 
 ## Status
 
-Early development. Current focus: command-line proof of concept of the full
-pipeline (transcribe → detect names → synthesize replacements → splice →
-re-export).
+Early development. The command-line pipeline works end to end
+(transcribe → detect names → review → synthesize replacements → splice →
+re-export); current focus is robustness on long, real-world recordings.
 
 ## How it works
 
 1. Extract the audio track to lossless WAV.
 2. Transcribe with Whisper and refine word timestamps with forced alignment.
-3. Detect person names with GLiNER, plus a review step before anything is cut.
-4. Synthesize a replacement word per unique name (Kokoro TTS).
-5. Splice replacements into the PCM audio with crossfades and EBU R128
-   loudness matching.
-6. Re-encode the audio track once and remux with the original video stream
-   copied (`-c:v copy`).
+   Long recordings are processed in silence-aligned chunks with progress
+   reporting; interrupted runs resume where they stopped.
+3. Detect person names with GLiNER, then sweep the transcript for variants it
+   missed — possessives, nicknames, misspellings — plus everything in your
+   persistent name dictionary (`nameblur names add "..."`). A review step
+   precedes any edit.
+4. Synthesize a replacement word per unique name (Kokoro TTS), the same word
+   for every occurrence of that name.
+5. Splice replacements into the PCM audio with crossfades, pitch-preserving
+   time fitting and EBU R128 loudness matching.
+6. Re-encode the audio track once and remux. The video stream is copied
+   bit-exact, and other audio tracks, subtitles, chapters and metadata are
+   preserved in place.
 
 ## License
 
