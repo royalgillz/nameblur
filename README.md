@@ -11,7 +11,27 @@ nothing is uploaded anywhere.
 
 Early development. The command-line pipeline works end to end
 (transcribe → detect names → review → synthesize replacements → splice →
-re-export); current focus is robustness on long, real-world recordings.
+re-export). A desktop review app (Tauri + Svelte) is in progress under
+`desktop/`: waveform and transcript views, per-detection accept/reject with
+replacement-word choice, A/B preview of original vs edited audio, progress
+and cancellation for long jobs.
+
+### Desktop app (development)
+
+The app talks to a local Python sidecar (`nameblur serve`) over HTTP on
+127.0.0.1 with a per-launch token; nothing listens externally. To run it you
+need Rust and Node in addition to the Python environment:
+
+```
+uv sync
+cd desktop
+npm install
+npm run tauri dev
+```
+
+`wavesurfer.js` is vendored under `desktop/vendor/` (some networks corrupt
+its registry tarball; the vendored build is packed from the upstream 7.12.7
+tag).
 
 ## How it works
 
