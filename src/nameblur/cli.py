@@ -185,6 +185,13 @@ def cmd_names(args: argparse.Namespace) -> int:
     raise AssertionError(f"unhandled names command {args.names_command}")
 
 
+def cmd_serve(args: argparse.Namespace) -> int:
+    from .server import serve
+
+    serve(host=args.host, port=args.port, parent_pid=args.parent_pid)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     _setup_environment()
     parser = argparse.ArgumentParser(prog="nameblur",
@@ -222,6 +229,13 @@ def main(argv: list[str] | None = None) -> int:
     p_rm = nm_sub.add_parser("remove", help="remove a name")
     p_rm.add_argument("name")
     p_nm.set_defaults(func=cmd_names)
+
+    p_sv = sub.add_parser("serve", help="run the local HTTP server the desktop UI talks to")
+    p_sv.add_argument("--host", default="127.0.0.1")
+    p_sv.add_argument("--port", type=int, default=0, help="0 = pick a free port")
+    p_sv.add_argument("--parent-pid", type=int, default=None,
+                      help="exit when this process dies (set by the desktop app)")
+    p_sv.set_defaults(func=cmd_serve)
 
     args = parser.parse_args(argv)
     return args.func(args)

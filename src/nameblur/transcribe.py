@@ -122,6 +122,8 @@ def transcribe(
     chunk_target_s: float = DEFAULT_CHUNK_TARGET_S,
     checkpoint: Checkpoint | None = None,
     on_progress: Callable[[str], None] | None = None,
+    on_fraction: Callable[[float], None] | None = None,
+    check_cancel: Callable[[], None] | None = None,
 ) -> Transcript:
     """Transcribe a 16 kHz mono WAV and align words to ~±50 ms with wav2vec2.
 
@@ -171,10 +173,16 @@ def transcribe(
     proc_seconds = 0.0
     proc_audio = 0.0
 
+    done_audio = 0.0
     for chunk in chunks:
+        if check_cancel is not None:
+            check_cancel()  # raises at the caller's discretion
         stored = checkpoint.done.get(chunk.index) if checkpoint is not None else None
         if stored is not None:
             _merge_payload(stored, segments, words)
+            done_audio += chunk.duration
+            if on_fraction is not None and duration > 0:
+                on_fraction(done_audio / duration)
             continue
 
         t0 = time.monotonic()
@@ -211,6 +219,9 @@ def transcribe(
 
         proc_seconds += time.monotonic() - t0
         proc_audio += chunk.duration
+        done_audio += chunk.duration
+        if on_fraction is not None and duration > 0:
+            on_fraction(done_audio / duration)
         if len(chunks) > 1:
             speed = proc_audio / proc_seconds if proc_seconds > 0 else 0.0
             remaining = sum(

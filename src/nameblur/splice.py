@@ -9,6 +9,7 @@ Invariants:
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -127,6 +128,7 @@ def splice_replacements(
     doc: DetectionDocument,
     wav_out: str | Path,
     voice: str | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> list[SpliceReport]:
     audio, sr = sf.read(str(wav_in), dtype="float32", always_2d=True)
     n_samples, n_channels = audio.shape
@@ -141,6 +143,8 @@ def splice_replacements(
 
     last_insert_end = 0
     for i, det in enumerate(active):
+        if on_progress is not None:
+            on_progress(i, len(active))
         replacement = doc.replacements.get(det.name, "the person")
         # Fence the expansion: never grow into the previous insert or the
         # next detection's own region.
