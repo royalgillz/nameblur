@@ -124,6 +124,7 @@ def extract_audio_wav(
     output_wav: str | Path,
     audio_index: int = 0,
     sample_rate: int | None = None,
+    channels: int | None = None,
 ) -> Path:
     """Decode one audio stream to PCM WAV. Sample rate/channels follow the source
     unless overridden."""
@@ -137,6 +138,8 @@ def extract_audio_wav(
     ]
     if sample_rate:
         args += ["-ar", str(sample_rate)]
+    if channels:
+        args += ["-ac", str(channels)]
     args.append(str(output_wav))
     run_ffmpeg(args)
     return output_wav
