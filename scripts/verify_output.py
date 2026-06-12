@@ -44,12 +44,16 @@ def main() -> int:
 
     failed = False
 
-    md5_orig, md5_anon = video_md5(args.original), video_md5(args.anonymized)
-    same = md5_orig == md5_anon
-    print(f"[{'PASS' if same else 'FAIL'}] video bitstream identical: {md5_orig}")
-    failed |= not same
+    info_orig = probe(args.original)
+    if info_orig.has_video:
+        md5_orig, md5_anon = video_md5(args.original), video_md5(args.anonymized)
+        same = md5_orig == md5_anon
+        print(f"[{'PASS' if same else 'FAIL'}] video bitstream identical: {md5_orig}")
+        failed |= not same
+    else:
+        print("[skip] no video stream (audio-only input)")
 
-    d_orig = probe(args.original).duration
+    d_orig = info_orig.duration
     d_anon = probe(args.anonymized).duration
     frame = 1.0 / args.frame_rate
     ok = abs(d_orig - d_anon) <= frame
