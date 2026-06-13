@@ -2,7 +2,9 @@
 
 Lives in the per-user config directory (not next to any one recording), so it
 applies to every file the user processes. Each entry is a canonical name plus
-optional aliases (nicknames, alternate spellings) the user knows show up.
+optional aliases (nicknames, alternate spellings) the user knows show up, and
+optionally a fixed replacement word ("care coordinator") used whenever that
+name is detected in any file.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ DICT_VERSION = 1
 class NameEntry:
     name: str
     aliases: list[str] = field(default_factory=list)
+    replacement: str | None = None
 
 
 def config_dir() -> Path:
@@ -43,7 +46,8 @@ def load_entries(path: str | Path | None = None) -> list[NameEntry]:
     p = Path(path) if path else dictionary_path()
     if not p.exists():
         return []
-    data = json.loads(p.read_text(encoding="utf-8"))
+    # utf-8-sig: hand-edited configs on Windows often carry a BOM
+    data = json.loads(p.read_text(encoding="utf-8-sig"))
     if data.get("version") != DICT_VERSION:
         raise ValueError(f"name dictionary version {data.get('version')} unsupported")
     return [NameEntry(**e) for e in data.get("names", [])]

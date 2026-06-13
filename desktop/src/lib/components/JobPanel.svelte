@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, cancelCurrentJob } from "../app.svelte";
+  import { app, cancelCurrentJob, togglePauseCurrentJob } from "../app.svelte";
 
   let showLog = $state(false);
 
@@ -7,6 +7,7 @@
     starting: "Starting…",
     probe: "Reading file…",
     transcribe: "Transcribing speech…",
+    diarize: "Separating speakers…",
     detect: "Finding names…",
     extract: "Extracting audio…",
     splice: "Replacing names…",
@@ -20,16 +21,24 @@
 </script>
 
 {#if app.job && app.job.status === "running"}
-  <div class="jobbar">
-    <span class="stage">{app.job.kind === "analyze" ? "Analyzing" : "Exporting"} — {label}</span>
+  <div class="jobbar" class:paused={app.job.paused}>
+    <span class="stage">
+      {app.job.kind === "analyze" ? "Analyzing" : "Exporting"} —
+      {app.job.paused ? "Paused (finishing the current step…)" : label}
+    </span>
     {#if app.job.fraction !== null}
       <progress value={app.job.fraction} max="1"></progress>
       <span class="pct">{Math.round(app.job.fraction * 100)}%</span>
+    {:else if app.job.paused}
+      <progress value="0" max="1"></progress>
     {:else}
       <progress></progress>
     {/if}
     <button class="link" onclick={() => (showLog = !showLog)}>
       {showLog ? "hide log" : "show log"}
+    </button>
+    <button class="pause" onclick={() => void togglePauseCurrentJob()}>
+      {app.job.paused ? "Resume" : "Pause"}
     </button>
     <button class="cancel" onclick={() => void cancelCurrentJob()}>Cancel</button>
   </div>
@@ -72,6 +81,20 @@
     color: var(--accent);
     cursor: pointer;
     font-size: 0.8rem;
+  }
+  .pause {
+    background: none;
+    border: 1px solid var(--border);
+    color: var(--fg);
+    border-radius: 4px;
+    padding: 0.15rem 0.7rem;
+    cursor: pointer;
+  }
+  .pause:hover {
+    border-color: var(--accent);
+  }
+  .jobbar.paused .stage {
+    color: var(--muted);
   }
   .cancel {
     background: none;

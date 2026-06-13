@@ -93,7 +93,7 @@ def test_detections_roundtrip(client, tmp_path):
 def test_replacement_pool(client):
     r = client.get("/replacement-pool", headers=AUTH)
     assert r.status_code == 200
-    assert "the teacher" in r.json()["words"]
+    assert "the patient" in r.json()["words"]
 
 
 def test_preview_returns_edited_window(client, tmp_path, monkeypatch):
@@ -144,11 +144,25 @@ def test_names_endpoints(client, tmp_path, monkeypatch):
     assert r.json() == {"names": []}
 
     r = client.post("/names", json={"name": "Priya", "aliases": ["Pri"]}, headers=AUTH)
-    assert r.json()["names"] == [{"name": "Priya", "aliases": ["Pri"]}]
+    assert r.json()["names"] == [{"name": "Priya", "aliases": ["Pri"], "replacement": None}]
 
     # adding again merges aliases instead of duplicating
     r = client.post("/names", json={"name": "priya", "aliases": ["P"]}, headers=AUTH)
-    assert r.json()["names"] == [{"name": "Priya", "aliases": ["Pri", "P"]}]
+    assert r.json()["names"] == [{"name": "Priya", "aliases": ["Pri", "P"], "replacement": None}]
+
+    # a saved replacement persists; replace=True overwrites the alias list
+    r = client.post(
+        "/names",
+        json={"name": "priya", "aliases": ["Pri"], "replacement": "care coordinator",
+              "replace": True},
+        headers=AUTH,
+    )
+    assert r.json()["names"] == [
+        {"name": "Priya", "aliases": ["Pri"], "replacement": "care coordinator"}
+    ]
+    # empty replacement clears it
+    r = client.post("/names", json={"name": "priya", "replacement": ""}, headers=AUTH)
+    assert r.json()["names"][0]["replacement"] is None
 
     r = client.delete("/names/PRIYA", headers=AUTH)
     assert r.json() == {"names": []}

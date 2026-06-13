@@ -3,8 +3,9 @@
 A job is a function running in a daemon thread that reports progress by
 emitting events. Subscribers (the SSE endpoint) replay the event log from any
 sequence number and then follow along live, so a reconnecting client never
-loses progress messages. Cancellation is cooperative: the job function (and
-the pipeline callbacks it installs) checks `job.cancelled` at safe points.
+loses progress messages. Cancellation and pausing are cooperative: the job
+function (and the pipeline callbacks it installs) calls `job.check_cancelled()`
+at safe points, which raises on cancel and blocks while paused.
 """
 
 from __future__ import annotations
@@ -40,12 +41,21 @@ class Job:
     error: str | None = None
     _cond: threading.Condition = field(default_factory=threading.Condition)
     _cancel: threading.Event = field(default_factory=threading.Event)
+    _pause: threading.Event = field(default_factory=threading.Event)
 
     @property
     def cancelled(self) -> bool:
         return self._cancel.is_set()
 
+    @property
+    def paused(self) -> bool:
+        return self._pause.is_set()
+
     def check_cancelled(self) -> None:
+        """Raise if cancelled; park here while paused (cancel still wins)."""
+        while self._pause.is_set():
+            if self._cancel.wait(timeout=0.2):
+                break
         if self._cancel.is_set():
             raise JobCancelled()
 
@@ -119,4 +129,15 @@ class JobManager:
             return False
         job._cancel.set()
         job.emit("log", message="cancelling...")
+        return True
+
+    def set_paused(self, job_id: str, paused: bool) -> bool:
+        job = self.get(job_id)
+        if job is None or job.status in TERMINAL_STATES:
+            return False
+        if paused:
+            job._pause.set()
+        else:
+            job._pause.clear()
+        job.emit("state", paused=paused)
         return True

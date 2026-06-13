@@ -53,12 +53,14 @@ export interface TranscriptSegment {
   text: string;
   start: number;
   end: number;
+  speaker?: string | null; // "S1", "S2", ... when diarization ran
 }
 
 export interface Transcript {
   language: string;
   segments: TranscriptSegment[];
   words: TranscriptWord[];
+  speaker_names?: Record<string, string>; // user renames: S1 -> "Patient"
 }
 
 export interface Peaks {
@@ -70,14 +72,34 @@ export interface Peaks {
 
 export interface JobEvent {
   seq?: number;
-  type: "progress" | "log" | "result" | "error" | "cancelled" | "status";
+  type: "progress" | "log" | "result" | "error" | "cancelled" | "state" | "status";
   stage?: string;
   fraction?: number | null;
   message?: string;
+  paused?: boolean;
   status?: string;
   result?: Record<string, unknown> | null;
   error?: string | null;
   [key: string]: unknown;
+}
+
+export interface NameEntry {
+  name: string;
+  aliases: string[];
+  replacement: string | null;
+}
+
+export interface MediaFileEntry {
+  path: string;
+  name: string;
+  has_detections: boolean;
+  has_output: boolean;
+}
+
+export interface FileRule {
+  name: string;
+  pattern: string;
+  replacements: Record<string, string>;
 }
 
 export interface SpliceReportDto {

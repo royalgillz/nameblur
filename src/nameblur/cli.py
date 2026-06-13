@@ -41,7 +41,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     from .chunking import Checkpoint, checkpoint_path_for
     from .detect import detect_names
     from .media import extract_audio_wav, probe
-    from .transcribe import SAMPLE_RATE, transcribe
+    from .transcribe import SAMPLE_RATE, engine_label, names_context, transcribe
 
     info = probe(args.input)
     stream = info.audio_streams[args.audio_index]
@@ -62,29 +62,57 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         resume=not args.no_resume,
     )
 
+    # Dictionary + filename hints come before transcription so the expected
+    # names can bias the Qwen3-ASR engine via its context string.
+    dictionary: list[tuple[str, list[str]]] = []
+    saved_replacements: dict[str, str] = {}
+    if not args.no_dictionary:
+        from .namedict import load_entries
+
+        entries = load_entries()
+        dictionary = [(e.name, e.aliases) for e in entries]
+        saved_replacements = {
+            e.name.lower(): e.replacement for e in entries if e.replacement
+        }
+        if dictionary:
+            print(f"name dictionary: {len(dictionary)} entries")
+
+    # names encoded in the file name itself (filename_rules.json)
+    import json as _json
+
+    from .filerules import name_hints
+
+    try:
+        hints = name_hints(args.input)
+    except (ValueError, _json.JSONDecodeError, OSError) as exc:
+        hints = []
+        print(f"warning: filename rules ignored (bad file): {exc}")
+    if hints:
+        print("file name matches a naming rule: "
+              + ", ".join(f"{n} -> \"{r}\"" for n, r in hints))
+    for hint_name, hint_repl in hints:
+        if all(hint_name.lower() != n.lower() for n, _ in dictionary):
+            dictionary.append((hint_name, []))
+        saved_replacements.setdefault(hint_name.lower(), hint_repl)
+
     with tempfile.TemporaryDirectory(prefix="nameblur_") as tmp:
         wav = extract_audio_wav(
             args.input, Path(tmp) / "audio.wav", args.audio_index,
             sample_rate=SAMPLE_RATE, channels=1,
         )
-        print(f"transcribing with whisper '{args.model}' (cpu int8)...")
+        print(f"transcribing with {engine_label(args.model)}...")
         transcript = transcribe(
             wav,
             model_name=args.model,
             chunk_target_s=args.chunk_minutes * 60.0,
             checkpoint=checkpoint,
+            context=names_context(
+                n for name, aliases in dictionary for n in (name, *aliases)
+            ),
             on_progress=lambda msg: print(f"  {msg}", flush=True),
         )
         print(f"{len(transcript.words)} aligned words in {len(transcript.segments)} segments "
               f"({transcript.language})")
-
-        dictionary: list[tuple[str, list[str]]] = []
-        if not args.no_dictionary:
-            from .namedict import load_entries
-
-            dictionary = [(e.name, e.aliases) for e in load_entries()]
-            if dictionary:
-                print(f"name dictionary: {len(dictionary)} entries")
 
         print("detecting person names...")
         doc = detect_names(
@@ -96,6 +124,9 @@ def cmd_analyze(args: argparse.Namespace) -> int:
             threshold=args.threshold,
             dictionary=dictionary,
         )
+        from .detect import attach_saved_replacements
+
+        attach_saved_replacements(doc, saved_replacements)
 
     out = Path(args.output) if args.output else Path(args.input).with_suffix(".detections.json")
     doc.save(out)
@@ -157,7 +188,8 @@ def cmd_names(args: argparse.Namespace) -> int:
         print(f"name dictionary ({dictionary_path()}):")
         for e in entries:
             alias_note = f"  (aliases: {', '.join(e.aliases)})" if e.aliases else ""
-            print(f"  {e.name}{alias_note}")
+            repl_note = f"  -> \"{e.replacement}\"" if e.replacement else ""
+            print(f"  {e.name}{alias_note}{repl_note}")
         return 0
 
     if args.names_command == "add":
@@ -166,9 +198,17 @@ def cmd_names(args: argparse.Namespace) -> int:
             for alias in args.alias:
                 if alias.lower() not in (a.lower() for a in existing.aliases):
                     existing.aliases.append(alias)
+            if args.replacement is not None:
+                existing.replacement = args.replacement.strip() or None
             print(f"updated \"{existing.name}\"")
         else:
-            entries.append(NameEntry(name=args.name, aliases=list(args.alias)))
+            entries.append(
+                NameEntry(
+                    name=args.name,
+                    aliases=list(args.alias),
+                    replacement=(args.replacement or "").strip() or None,
+                )
+            )
             print(f"added \"{args.name}\"")
         save_entries(entries)
         return 0
@@ -201,7 +241,9 @@ def main(argv: list[str] | None = None) -> int:
     p_an = sub.add_parser("analyze", help="transcribe and detect names, write detections JSON")
     p_an.add_argument("input")
     p_an.add_argument("-o", "--output", help="detections JSON path")
-    p_an.add_argument("--model", default="small", help="whisper model size (default: small)")
+    p_an.add_argument("--model", default="small",
+                      help="whisper model size (small/medium/large-v3-turbo) or "
+                           "qwen3-asr-0.6b / qwen3-asr-1.7b (default: small)")
     p_an.add_argument("--audio-index", type=int, default=0)
     p_an.add_argument("--threshold", type=float, default=0.4, help="NER confidence threshold")
     p_an.add_argument("--chunk-minutes", type=float, default=10.0,
@@ -226,6 +268,8 @@ def main(argv: list[str] | None = None) -> int:
     p_add.add_argument("name")
     p_add.add_argument("--alias", action="append", default=[],
                        help="alternate spelling/nickname; repeatable")
+    p_add.add_argument("--replacement",
+                       help="always replace this name with this word (e.g. \"care coordinator\")")
     p_rm = nm_sub.add_parser("remove", help="remove a name")
     p_rm.add_argument("name")
     p_nm.set_defaults(func=cmd_names)

@@ -1,8 +1,10 @@
 <script lang="ts">
-  import * as api from "../api";
   import {
     app,
-    player,
+    dictionaryEntry,
+    playEdited,
+    playOriginal,
+    rememberName,
     removeDetection,
     selectDetection,
     setReplacement,
@@ -10,12 +12,6 @@
   } from "../app.svelte";
   import { fmtTime } from "../format";
   import type { Detection } from "../types";
-
-  const AB_PAD_S = 2.5; // matches the preview window the server builds
-
-  let previewBusy = $state<number | null>(null);
-  let previewAudio: HTMLAudioElement | null = null;
-  const previewCache = new Map<string, string>(); // key -> object URL
 
   function detections(): Detection[] {
     return sortedDetections();
@@ -26,42 +22,34 @@
     app.dirty = true;
   }
 
-  function playOriginal(det: Detection) {
-    previewAudio?.pause();
-    player.playRange(Math.max(0, det.start - AB_PAD_S), det.end + AB_PAD_S);
-  }
-
-  async function playEdited(det: Detection) {
-    if (!app.mediaPath || !app.doc) return;
-    player.stop();
-    previewAudio?.pause();
-    const replacement = app.doc.replacements[det.name] ?? "the person";
-    const key = `${det.id}|${det.start}|${det.end}|${replacement}`;
-    try {
-      let url = previewCache.get(key);
-      if (!url) {
-        previewBusy = det.id;
-        const { blob } = await api.previewBlob({
-          path: app.mediaPath,
-          detection: det,
-          replacement,
-        });
-        url = URL.createObjectURL(blob);
-        previewCache.set(key, url);
-      }
-      previewAudio = new Audio(url);
-      void previewAudio.play();
-    } catch (e) {
-      app.error = `preview failed: ${e}`;
-    } finally {
-      previewBusy = null;
-    }
-  }
-
   function confBadge(det: Detection): string {
     if (det.source !== "ner") return det.source;
     return `${Math.round(det.confidence * 100)}%`;
   }
+
+  /** Already saved with this exact replacement? */
+  function remembered(det: Detection): boolean {
+    const entry = dictionaryEntry(det.name);
+    if (!entry) return false;
+    const current = app.doc?.replacements[det.name] ?? null;
+    return (entry.replacement ?? null) === current;
+  }
+
+  function remember(det: Detection) {
+    const replacement = app.doc?.replacements[det.name] ?? null;
+    void rememberName(det.name, replacement);
+  }
+
+  let rowsEl: HTMLDivElement | undefined = $state();
+
+  // keep the selected row visible when selection comes from elsewhere
+  // (waveform click, transcript click, arrow keys)
+  $effect(() => {
+    if (app.selectedId === null || !rowsEl) return;
+    rowsEl
+      .querySelector(`[data-row="${app.selectedId}"]`)
+      ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  });
 </script>
 
 <div class="panel">
@@ -71,6 +59,7 @@
       <span class="counts">
         {detections().filter((d) => d.apply).length} of {detections().length} will be replaced
       </span>
+      <span class="legend">A = original · B = with replacement</span>
     {/if}
   </div>
 
@@ -79,10 +68,11 @@
   {:else if detections().length === 0}
     <p class="empty">No names detected. Drag on the waveform to mark one manually.</p>
   {:else}
-    <div class="rows">
+    <div class="rows" bind:this={rowsEl}>
       {#each detections() as det (det.id)}
         <div
           class="row"
+          data-row={det.id}
           class:selected={det.id === app.selectedId}
           class:skipped={!det.apply}
           onclick={() => selectDetection(det.id)}
@@ -105,11 +95,18 @@
             {#if det.matched_text !== det.name}
               <span class="heard">“{det.matched_text}”</span>
             {/if}
-            <span class="badge" data-src={det.source}>{confBadge(det)}</span>
+            <span
+              class="badge"
+              class:low={det.source === "ner" && det.confidence < 0.7}
+              data-src={det.source}
+              title={det.source === "ner" && det.confidence < 0.7
+                ? "low confidence — double-check this one"
+                : undefined}>{confBadge(det)}</span
+            >
             <span class="spacer"></span>
             <button
               class="mini"
-              title="play original"
+              title="play original (a)"
               onclick={(e) => {
                 e.stopPropagation();
                 playOriginal(det);
@@ -117,12 +114,12 @@
             >
             <button
               class="mini"
-              title="play with replacement"
-              disabled={previewBusy === det.id}
+              title="play with replacement (b)"
+              disabled={app.previewBusy === det.id}
               onclick={(e) => {
                 e.stopPropagation();
                 void playEdited(det);
-              }}>{previewBusy === det.id ? "…" : "B"}</button
+              }}>{app.previewBusy === det.id ? "…" : "B"}</button
             >
             {#if det.source === "manual"}
               <button
@@ -144,21 +141,29 @@
               <input
                 class="replacement"
                 list="replacement-pool"
+                title="click to edit the replacement word"
                 value={app.doc.replacements[det.name] ?? ""}
                 onclick={(e) => e.stopPropagation()}
                 onchange={(e) => setReplacement(det.name, e.currentTarget.value)}
               />
+              <span class="edit-mark" aria-hidden="true">✎</span>
             </label>
+            <button
+              class="mini star"
+              class:on={remembered(det)}
+              title={remembered(det)
+                ? "saved: this name always becomes this word, in every file"
+                : "remember for every file: always catch this name and use this word"}
+              onclick={(e) => {
+                e.stopPropagation();
+                remember(det);
+              }}>{remembered(det) ? "★" : "☆"}</button
+            >
             <span class="shared-note">applies to every “{det.name}”</span>
           </div>
         </div>
       {/each}
     </div>
-    <datalist id="replacement-pool">
-      {#each app.pool as word}
-        <option value={word}></option>
-      {/each}
-    </datalist>
   {/if}
 </div>
 
@@ -185,6 +190,12 @@
   .counts {
     font-size: 0.8rem;
     color: var(--muted);
+  }
+  .legend {
+    margin-left: auto;
+    font-size: 0.72rem;
+    color: var(--muted);
+    opacity: 0.8;
   }
   .empty {
     color: var(--muted);
@@ -239,6 +250,10 @@
     border-color: var(--accent);
     color: var(--accent);
   }
+  .badge.low {
+    border-color: #e0af68;
+    color: #e0af68;
+  }
   .spacer {
     flex: 1;
   }
@@ -259,6 +274,10 @@
     border-color: var(--danger);
     color: var(--danger);
   }
+  .mini.star.on {
+    color: var(--accent);
+    border-color: var(--accent);
+  }
   .context {
     font-size: 0.8rem;
     color: var(--muted);
@@ -276,10 +295,21 @@
   .replacement {
     background: var(--bg);
     border: 1px solid var(--border);
+    border-bottom: 1px dashed var(--accent);
     border-radius: 4px;
     color: var(--fg);
     padding: 0.15rem 0.4rem;
     width: 9rem;
+  }
+  .replacement:hover,
+  .replacement:focus {
+    border-color: var(--accent);
+  }
+  .edit-mark {
+    color: var(--muted);
+    font-size: 0.75rem;
+    margin-left: -0.2rem;
+    opacity: 0.7;
   }
   .shared-note {
     font-size: 0.72rem;

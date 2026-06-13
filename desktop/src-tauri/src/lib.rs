@@ -83,16 +83,23 @@ fn spawn_sidecar(app: AppHandle) -> Result<(), String> {
     }
 
     // The sidecar prints one JSON line ({"port": ..., "token": ...}) once its
-    // socket is bound; everything after that is pipeline log noise.
+    // socket is bound. Keep draining stdout for the life of the process:
+    // dropping the pipe makes any later Python stdout write fail with
+    // EINVAL on Windows, killing whatever job happened to flush a print.
     std::thread::spawn(move || {
         let reader = BufReader::new(stdout);
+        let mut announced = false;
         for line in reader.lines().map_while(Result::ok) {
-            if let Ok(info) = serde_json::from_str::<SidecarInfo>(&line) {
-                let state: State<SidecarState> = app.state();
-                *state.info.lock().unwrap() = Some(info.clone());
-                let _ = app.emit("sidecar-ready", info);
-                break;
+            if !announced {
+                if let Ok(info) = serde_json::from_str::<SidecarInfo>(&line) {
+                    let state: State<SidecarState> = app.state();
+                    *state.info.lock().unwrap() = Some(info.clone());
+                    let _ = app.emit("sidecar-ready", info);
+                    announced = true;
+                    continue;
+                }
             }
+            eprintln!("[sidecar] {line}");
         }
     });
     Ok(())

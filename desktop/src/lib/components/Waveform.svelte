@@ -4,7 +4,13 @@
   import RegionsPlugin, {
     type Region,
   } from "wavesurfer.js/dist/plugins/regions.esm.js";
-  import { app, player, selectDetection, updateDetectionTimes } from "../app.svelte";
+  import {
+    app,
+    player,
+    selectDetection,
+    sortedDetections,
+    updateDetectionTimes,
+  } from "../app.svelte";
   import { fmtTime } from "../format";
 
   let container: HTMLDivElement;
@@ -139,8 +145,10 @@
     rebuildRegions();
   });
 
+  // ws.zoom() insists on browser-decoded audio, which we never have (the
+  // waveform renders from server-computed peaks) — set the option directly.
   $effect(() => {
-    ws?.zoom(zoom);
+    ws?.setOptions({ minPxPerSec: zoom, autoCenter: true });
   });
 
   onDestroy(() => {
@@ -150,6 +158,24 @@
 </script>
 
 <div class="waveform-block">
+  {#if app.doc && app.doc.detections.length > 0}
+    {@const dur = app.peaks?.duration ?? app.media?.duration ?? 0}
+    <div class="ticks" title="where the names are — click one to jump to it">
+      {#each sortedDetections() as det (det.id)}
+        {#if dur > 0}
+          <button
+            class="tick"
+            class:off={!det.apply}
+            class:sel={det.id === app.selectedId}
+            style="left: {(det.start / dur) * 100}%"
+            title="{fmtTime(det.start)} {det.name}"
+            aria-label="jump to {det.name} at {fmtTime(det.start)}"
+            onclick={() => selectDetection(det.id)}
+          ></button>
+        {/if}
+      {/each}
+    </div>
+  {/if}
   <div class="wave" bind:this={container}></div>
   <div class="controls">
     <button class="icon" onclick={() => player.toggle()} title="play/pause (space)">
@@ -160,7 +186,9 @@
       zoom
       <input type="range" min="0" max="400" step="10" bind:value={zoom} />
     </label>
-    <span class="hint">drag on the waveform to mark a missed name</span>
+    <span class="hint">
+      drag on the waveform to mark a missed name · space play/pause · ↑↓ detections · a/b compare
+    </span>
   </div>
 </div>
 
@@ -171,6 +199,36 @@
   }
   .wave {
     width: 100%;
+  }
+  .ticks {
+    position: relative;
+    height: 0.7rem;
+    margin: 0.15rem 0.5rem 0;
+  }
+  .tick {
+    position: absolute;
+    top: 0;
+    width: 0.5rem;
+    height: 0.6rem;
+    margin-left: -0.25rem;
+    padding: 0;
+    border: none;
+    border-radius: 2px 2px 0 0;
+    background: rgba(74, 222, 128, 0.75); /* same green as the regions */
+    cursor: pointer;
+  }
+  .tick:hover {
+    opacity: 1;
+    transform: scaleY(1.25);
+  }
+  .tick.sel {
+    background: #4ade80;
+    opacity: 1;
+    outline: 1px solid #e0e6f0;
+  }
+  .tick.off {
+    background: var(--muted, #6b7280);
+    opacity: 0.5;
   }
   .controls {
     display: flex;

@@ -14,18 +14,33 @@ from pathlib import Path
 
 SCHEMA_VERSION = 1
 
-# Short words first: a one-word name leaves a small gap, and shorter inserts
-# need less speed-up to fit it.
+# Suggestions for the review UI's replacement picker. Short words splice
+# better: a one-word name leaves a small gap, and shorter inserts need less
+# speed-up to fit it.
 DEFAULT_REPLACEMENT_POOL = [
-    "the friend",
-    "the boss",
+    "the patient",
     "the doctor",
     "the nurse",
-    "the teacher",
-    "the student",
-    "the manager",
+    "the friend",
     "the neighbor",
+    "the caller",
+    "CC",
 ]
+
+
+def _person_labels():
+    """Person A, Person B, ... Person Z, Person AA, ... — neutral defaults
+    that are obviously redactions, unlike role words that could mislead."""
+    n = 0
+    while True:
+        label, i = "", n
+        while True:
+            label = chr(ord("A") + i % 26) + label
+            i = i // 26 - 1
+            if i < 0:
+                break
+        yield f"Person {label}"
+        n += 1
 
 
 @dataclass
@@ -67,8 +82,13 @@ class DetectionDocument:
         return cls(detections=detections, **{k: v for k, v in data.items() if k != "version"})
 
     def assign_default_replacements(self) -> None:
-        """Give every unique name a distinct default replacement word."""
-        pool = iter(DEFAULT_REPLACEMENT_POOL)
+        """Give every unique name a distinct neutral default (Person A,
+        Person B, ...). Saved dictionary words and filename rules override
+        these afterwards."""
+        labels = _person_labels()
+        taken = set(self.replacements.values())
         for det in self.detections:
             if det.name not in self.replacements:
-                self.replacements[det.name] = next(pool, "the person")
+                label = next(lbl for lbl in labels if lbl not in taken)
+                self.replacements[det.name] = label
+                taken.add(label)

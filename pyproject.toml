@@ -17,6 +17,9 @@ dependencies = [
     "truststore>=0.10.4,<0.11",
     "fastapi>=0.136.1,<0.137",
     "uvicorn>=0.49.0,<0.50",
+    "keyring>=25.7.0,<26",
+    "qwen-asr>=0.0.6,<0.1",
+    "hf-xet>=1.5.1,<2",
 ]
 
 [project.scripts]

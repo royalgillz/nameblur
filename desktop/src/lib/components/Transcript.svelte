@@ -1,7 +1,31 @@
 <script lang="ts">
-  import { app, player, selectDetection, sortedDetections } from "../app.svelte";
+  import {
+    app,
+    player,
+    renameSpeaker,
+    selectDetection,
+    setSpeakerView,
+    sortedDetections,
+    speakerLabel,
+    speakerName,
+  } from "../app.svelte";
   import { fmtTime } from "../format";
   import type { TranscriptWord } from "../types";
+
+  let editingSpeaker = $state<string | null>(null);
+  let editValue = $state("");
+
+  function startRename(id: string) {
+    editingSpeaker = id;
+    editValue = speakerName(id); // always edit the real name, whatever the view shows
+  }
+
+  const hasSpeakers = $derived(app.transcript?.segments.some((s) => s.speaker) ?? false);
+
+  function commitRename() {
+    if (editingSpeaker !== null) void renameSpeaker(editingSpeaker, editValue);
+    editingSpeaker = null;
+  }
 
   // word -> covering detection id, recomputed when detections move
   const wordHits = $derived.by(() => {
@@ -44,6 +68,16 @@
     if (!app.doc || wordHits.get(w) !== undefined) return;
     app.pendingManual = { start: w.start, end: w.end, text: w.text };
   }
+
+  let segmentsEl: HTMLDivElement | undefined = $state();
+
+  // scroll the transcript to the selected detection's words
+  $effect(() => {
+    if (app.selectedId === null || !segmentsEl) return;
+    segmentsEl
+      .querySelector(`[data-det="${app.selectedId}"]`)
+      ?.scrollIntoView({ block: "center", behavior: "smooth" });
+  });
 </script>
 
 <div class="panel">
@@ -52,17 +86,60 @@
     {#if app.transcript}
       <span class="lang">{app.transcript.language}</span>
     {/if}
+    {#if hasSpeakers}
+      <span class="view-toggle" title="how speaker labels read">
+        <button
+          class:active={app.speakerView === "original"}
+          onclick={() => setSpeakerView("original")}
+        >
+          Original
+        </button>
+        <button
+          class:active={app.speakerView === "anonymous"}
+          onclick={() => setSpeakerView("anonymous")}
+        >
+          Anonymous
+        </button>
+      </span>
+    {/if}
   </div>
   {#if !app.transcript}
     <p class="empty">The transcript appears here after analysis.</p>
   {:else}
-    <div class="segments">
+    <div class="segments" bind:this={segmentsEl}>
       {#each segments as seg (seg.id)}
         <p class="segment">
-          <span class="ts">{fmtTime(seg.start)}</span>
+          <button class="ts" title="jump here" onclick={() => player.seek(seg.start)}>
+            {fmtTime(seg.start)}
+          </button>
+          {#if seg.speaker}
+            {#if editingSpeaker === seg.speaker}
+              <!-- svelte-ignore a11y_autofocus -->
+              <input
+                class="speaker-edit"
+                autofocus
+                bind:value={editValue}
+                onblur={commitRename}
+                onkeydown={(e) => {
+                  if (e.key === "Enter") commitRename();
+                  if (e.key === "Escape") editingSpeaker = null;
+                }}
+              />
+            {:else}
+              <button
+                class="speaker"
+                data-speaker={seg.speaker}
+                title="click to rename this speaker (e.g. Patient, CC)"
+                onclick={() => startRename(seg.speaker!)}
+              >
+                {speakerLabel(seg.speaker)}
+              </button>
+            {/if}
+          {/if}
           {#if seg.wordList.length}
             {#each seg.wordList as w, i}{i > 0 ? " " : ""}<button
                 class="word"
+                data-det={wordHits.get(w)}
                 class:hit={wordHits.get(w) !== undefined}
                 class:selected={wordHits.get(w) === app.selectedId}
                 onclick={() => clickWord(w)}
@@ -101,8 +178,34 @@
     color: var(--muted);
   }
   .lang {
-    font-size: 0.8rem;
+    font-size: 0.7rem;
     color: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 0.05rem 0.45rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .view-toggle {
+    margin-left: auto;
+    display: inline-flex;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .view-toggle button {
+    background: none;
+    border: none;
+    color: var(--muted);
+    font: inherit;
+    font-size: 0.7rem;
+    padding: 0.1rem 0.6rem;
+    cursor: pointer;
+  }
+  .view-toggle button.active {
+    background: var(--hover);
+    color: var(--accent);
+    font-weight: 600;
   }
   .empty {
     color: var(--muted);
@@ -124,6 +227,54 @@
     font-variant-numeric: tabular-nums;
     margin-right: 0.5rem;
     user-select: none;
+    background: none;
+    border: none;
+    padding: 0 0.15rem;
+    font-family: inherit;
+    cursor: pointer;
+    border-radius: 3px;
+  }
+  .ts:hover {
+    color: var(--accent);
+    background: var(--hover);
+    text-decoration: underline;
+  }
+  .speaker {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--accent);
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 0.05rem 0.5rem;
+    margin-right: 0.45rem;
+    cursor: pointer;
+    font-family: inherit;
+    user-select: none;
+  }
+  .speaker:hover {
+    border-color: var(--accent);
+  }
+  /* a stable tint per speaker so turns are scannable */
+  .speaker[data-speaker="S2"] {
+    color: #e0af68;
+  }
+  .speaker[data-speaker="S3"] {
+    color: #4ade80;
+  }
+  .speaker[data-speaker="S4"] {
+    color: #f7768e;
+  }
+  .speaker-edit {
+    font-size: 0.72rem;
+    width: 7rem;
+    margin-right: 0.45rem;
+    background: var(--bg);
+    border: 1px solid var(--accent);
+    border-radius: 999px;
+    color: var(--fg);
+    padding: 0.05rem 0.5rem;
+    font-family: inherit;
   }
   .word {
     background: none;

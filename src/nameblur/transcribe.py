@@ -1,4 +1,11 @@
-"""Transcription with word-level timestamps (whisperx: faster-whisper + forced alignment).
+"""Transcription with word-level timestamps.
+
+Two engines share one pipeline:
+  - whisper (default): whisperx = faster-whisper + wav2vec2 forced alignment.
+  - qwen3-asr: Qwen3-ASR text (which accepts a "context" string that biases
+    recognition toward expected names — the whole reason it's here), then the
+    same wav2vec2 alignment for word timestamps, so the ear-verified boundary
+    quality is identical across engines.
 
 Long files are processed in silence-aligned chunks (see chunking.py) so memory
 stays bounded; models load once and are reused across chunks. With a Checkpoint
@@ -7,8 +14,9 @@ attached, every finished chunk is persisted and an interrupted run resumes.
 
 from __future__ import annotations
 
+import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,6 +32,51 @@ SAMPLE_RATE = 16000
 
 DEFAULT_CHUNK_TARGET_S = 600.0
 MAX_CHUNK_WINDOW_S = 90.0
+
+# model-picker values that select the Qwen3-ASR engine -> HF repo
+QWEN_MODELS = {
+    "qwen3-asr-0.6b": "Qwen/Qwen3-ASR-0.6B",
+    "qwen3-asr-1.7b": "Qwen/Qwen3-ASR-1.7B",
+}
+# Qwen3-ASR is built for request-sized audio, not hour-long files; keep its
+# chunks short enough that one generate() call always covers the speech.
+QWEN_MAX_CHUNK_S = 180.0
+QWEN_MAX_NEW_TOKENS = 1024
+
+# Qwen3-ASR speaks full language names; whisperx aligners want ISO codes.
+_QWEN_LANG_CODES = {
+    "chinese": "zh", "english": "en", "arabic": "ar", "german": "de",
+    "french": "fr", "spanish": "es", "portuguese": "pt", "indonesian": "id",
+    "italian": "it", "korean": "ko", "russian": "ru", "thai": "th",
+    "vietnamese": "vi", "japanese": "ja", "turkish": "tr", "hindi": "hi",
+    "malay": "ms", "dutch": "nl", "swedish": "sv", "danish": "da",
+    "finnish": "fi", "polish": "pl", "czech": "cs", "filipino": "tl",
+    "persian": "fa", "greek": "el", "hungarian": "hu", "macedonian": "mk",
+    "romanian": "ro", "cantonese": "yue",
+}
+
+
+def is_qwen_model(model_name: str) -> bool:
+    return model_name.lower() in QWEN_MODELS
+
+
+def engine_label(model_name: str) -> str:
+    """Human-readable engine name for progress messages."""
+    if is_qwen_model(model_name):
+        return f"Qwen3-ASR {model_name.lower().removeprefix('qwen3-asr-').upper()}"
+    return f"whisper '{model_name}'"
+
+
+def names_context(names: Iterable[str]) -> str:
+    """Biasing context for Qwen3-ASR from the user's expected names."""
+    seen: list[str] = []
+    for n in names:
+        n = n.strip()
+        if n and n.lower() not in (s.lower() for s in seen):
+            seen.append(n)
+    if not seen:
+        return ""
+    return "Names of people who may be mentioned: " + ", ".join(seen) + "."
 
 
 def _chunk_window(target_s: float) -> float:
@@ -113,6 +166,58 @@ def _merge_payload(
         )
 
 
+_SENTENCE_END = re.compile(r"[.?!]['\")”]*$")
+_MAX_SENTENCE_WORDS = 60  # safety split so one breathless chunk can't become a mega-segment
+
+
+def _sentences_from_words(words: list[dict], start: float, end: float) -> list[dict]:
+    """Aligned words of one chunk -> sentence-level segment dicts shaped like
+    whisperx aligned segments ({"text", "start", "end", "words"}).
+
+    Qwen3-ASR returns one flat text per chunk; sentence segments are rebuilt
+    here so NER context, the transcript view and per-segment speaker labels
+    keep the granularity the whisper path gets for free.
+    """
+    groups: list[list[dict]] = []
+    current: list[dict] = []
+    for w in words:
+        current.append(w)
+        if _SENTENCE_END.search(w["word"].strip()) or len(current) >= _MAX_SENTENCE_WORDS:
+            groups.append(current)
+            current = []
+    if current:
+        groups.append(current)
+
+    segments: list[dict] = []
+    prev_end = start
+    for group in groups:
+        timed = [w for w in group if "start" in w and "end" in w]
+        seg_start = float(timed[0]["start"]) if timed else prev_end
+        seg_end = float(timed[-1]["end"]) if timed else prev_end
+        prev_end = max(prev_end, seg_end)
+        segments.append(
+            {
+                "text": " ".join(w["word"].strip() for w in group),
+                "start": seg_start,
+                "end": min(seg_end, end) if timed else seg_end,
+                "words": group,
+            }
+        )
+    return segments
+
+
+def _qwen_language_code(merged: str) -> str:
+    """"English" / "English,Chinese" -> "en"; raise when unalignable."""
+    first = merged.split(",")[0].strip().lower()
+    code = _QWEN_LANG_CODES.get(first)
+    if code is None:
+        raise ValueError(
+            f"Qwen3-ASR detected language {merged!r}, which has no wav2vec2 "
+            "alignment model — transcribe with a whisper model instead"
+        )
+    return code
+
+
 def transcribe(
     wav_path: str | Path,
     model_name: str = DEFAULT_MODEL,
@@ -121,19 +226,27 @@ def transcribe(
     language: str | None = None,
     chunk_target_s: float = DEFAULT_CHUNK_TARGET_S,
     checkpoint: Checkpoint | None = None,
+    context: str = "",
     on_progress: Callable[[str], None] | None = None,
     on_fraction: Callable[[float], None] | None = None,
     check_cancel: Callable[[], None] | None = None,
 ) -> Transcript:
     """Transcribe a 16 kHz mono WAV and align words to ~±50 ms with wav2vec2.
 
-    Imports whisperx lazily: it drags in torch, which takes seconds to load
-    and isn't needed by the apply stage at all — nor by a fully checkpointed
-    resume.
+    `context` is free text that biases Qwen3-ASR toward expected names and
+    terms (see names_context()); the whisper engine ignores it.
+
+    Imports whisperx/qwen_asr lazily: they drag in torch, which takes seconds
+    to load and isn't needed by the apply stage at all — nor by a fully
+    checkpointed resume.
     """
     import soundfile as sf
 
     say = on_progress or (lambda _msg: None)
+
+    qwen = is_qwen_model(model_name)
+    if qwen:
+        chunk_target_s = min(chunk_target_s, QWEN_MAX_CHUNK_S)
 
     info = sf.info(str(wav_path))
     if info.samplerate != SAMPLE_RATE or info.channels != 1:
@@ -166,6 +279,7 @@ def transcribe(
         say(f"resuming: {already_done}/{len(chunks)} chunks already transcribed")
 
     model = None
+    qwen_model = None
     align_model = align_meta = None
     whisperx = None
     segments: list[TranscriptSegment] = []
@@ -186,30 +300,78 @@ def transcribe(
             continue
 
         t0 = time.monotonic()
-        if model is None:
+        if whisperx is None:
             import whisperx as _whisperx
 
             whisperx = _whisperx
-            model = whisperx.load_model(
-                model_name, device=device, compute_type=compute_type, language=language
-            )
         audio, _sr = sf.read(
             str(wav_path),
             dtype="float32",
             start=int(chunk.start * SAMPLE_RATE),
             stop=int(chunk.end * SAMPLE_RATE),
         )
-        result = model.transcribe(audio, batch_size=8, language=language)
-        language = language or result["language"]
-        if align_model is None:
-            align_model, align_meta = whisperx.load_align_model(
-                language_code=language, device=device
+
+        if qwen:
+            if qwen_model is None:
+                import torch
+                from qwen_asr import Qwen3ASRModel
+
+                say(f"loading {engine_label(model_name)} (first run downloads it)")
+                qwen_model = Qwen3ASRModel.from_pretrained(
+                    QWEN_MODELS[model_name.lower()],
+                    dtype=torch.float32 if device == "cpu" else torch.bfloat16,
+                    device_map=device,
+                    max_inference_batch_size=1,
+                    max_new_tokens=QWEN_MAX_NEW_TOKENS,
+                )
+            # forcing a language expects the full name ("English"), not a code
+            force = None
+            if language:
+                force = next(
+                    (n.capitalize() for n, c in _QWEN_LANG_CODES.items() if c == language),
+                    None,
+                )
+            result = qwen_model.transcribe(
+                (audio, SAMPLE_RATE), context=context, language=force
+            )[0]
+            if check_cancel is not None:
+                check_cancel()
+            text = result.text.strip()
+            if not text:
+                payload = {"segments": [], "words": []}
+            else:
+                language = language or _qwen_language_code(result.language)
+                if align_model is None:
+                    align_model, align_meta = whisperx.load_align_model(
+                        language_code=language, device=device
+                    )
+                aligned = whisperx.align(
+                    [{"text": text, "start": 0.0, "end": chunk.duration}],
+                    align_model, align_meta, audio, device,
+                    return_char_alignments=False,
+                )
+                flat = [w for seg in aligned["segments"] for w in seg.get("words", [])]
+                payload = _chunk_payload(
+                    _sentences_from_words(flat, 0.0, chunk.duration), chunk.start
+                )
+        else:
+            if model is None:
+                model = whisperx.load_model(
+                    model_name, device=device, compute_type=compute_type, language=language
+                )
+            result = model.transcribe(audio, batch_size=8, language=language)
+            if check_cancel is not None:
+                check_cancel()
+            language = language or result["language"]
+            if align_model is None:
+                align_model, align_meta = whisperx.load_align_model(
+                    language_code=language, device=device
+                )
+            aligned = whisperx.align(
+                result["segments"], align_model, align_meta, audio, device,
+                return_char_alignments=False,
             )
-        aligned = whisperx.align(
-            result["segments"], align_model, align_meta, audio, device,
-            return_char_alignments=False,
-        )
-        payload = _chunk_payload(aligned["segments"], chunk.start)
+            payload = _chunk_payload(aligned["segments"], chunk.start)
         _merge_payload(payload, segments, words)
 
         if checkpoint is not None:

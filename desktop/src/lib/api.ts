@@ -6,8 +6,11 @@ import { listen } from "@tauri-apps/api/event";
 import type {
   Detection,
   DetectionDocument,
+  FileRule,
   JobEvent,
+  MediaFileEntry,
   MediaInfo,
+  NameEntry,
   Peaks,
   Transcript,
 } from "./types";
@@ -92,6 +95,14 @@ export const saveDetections = (path: string, document: DetectionDocument) =>
 export const loadTranscript = (path: string) =>
   request<Transcript>("GET", `/transcript?path=${encodeURIComponent(path)}`);
 
+export const saveTranscript = (path: string, document: Transcript) =>
+  request<{ saved: string }>("PUT", "/transcript", { path, document });
+
+export const getSettings = () => request<{ has_hf_token: boolean }>("GET", "/settings");
+
+export const saveSettings = (hfToken: string | null) =>
+  request<{ has_hf_token: boolean }>("PUT", "/settings", { hf_token: hfToken });
+
 export const replacementPool = () =>
   request<{ words: string[] }>("GET", "/replacement-pool");
 
@@ -100,7 +111,27 @@ export const startAnalyze = (opts: {
   model?: string;
   threshold?: number;
   chunk_minutes?: number;
+  output_dir?: string;
+  diarize?: boolean;
 }) => request<{ job_id: string }>("POST", "/jobs/analyze", opts);
+
+export const listMedia = (dir: string, outputDir?: string) =>
+  request<{ dir: string; output_dir: string; files: MediaFileEntry[] }>(
+    "GET",
+    `/media/list?dir=${encodeURIComponent(dir)}` +
+      (outputDir ? `&output_dir=${encodeURIComponent(outputDir)}` : ""),
+  );
+
+export const fileRules = () => request<{ rules: FileRule[] }>("GET", "/filerules");
+
+export const saveFileRules = (rules: FileRule[]) =>
+  request<{ rules: FileRule[] }>("PUT", "/filerules", { rules });
+
+export const testFileRules = (filename: string) =>
+  request<{ hints: { name: string; replacement: string }[] }>(
+    "GET",
+    `/filerules/test?filename=${encodeURIComponent(filename)}`,
+  );
 
 export const startApply = (opts: {
   path: string;
@@ -111,6 +142,24 @@ export const startApply = (opts: {
 
 export const cancelJob = (jobId: string) =>
   request<{ cancelled: boolean }>("POST", `/jobs/${jobId}/cancel`);
+
+export const pauseJob = (jobId: string) =>
+  request<{ paused: boolean }>("POST", `/jobs/${jobId}/pause`);
+
+export const resumeJob = (jobId: string) =>
+  request<{ resumed: boolean }>("POST", `/jobs/${jobId}/resume`);
+
+export const listNames = () => request<{ names: NameEntry[] }>("GET", "/names");
+
+export const addName = (
+  name: string,
+  aliases: string[] = [],
+  replacement?: string | null,
+  replace = false,
+) => request<{ names: NameEntry[] }>("POST", "/names", { name, aliases, replacement, replace });
+
+export const removeName = (name: string) =>
+  request<{ names: NameEntry[] }>("DELETE", `/names/${encodeURIComponent(name)}`);
 
 /** Follow a job's SSE stream. Returns an unsubscribe function. */
 export function followJob(

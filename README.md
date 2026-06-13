@@ -51,6 +51,49 @@ tag).
    bit-exact, and other audio tracks, subtitles, chapters and metadata are
    preserved in place.
 
+## File-name conventions
+
+If your recordings encode who is on the call in the file name (many intake and
+care-coordination workflows do), NameBlur can read that and assign names and
+replacement words automatically. Describe the layout once in
+`filename_rules.json` in the per-user config directory (Windows:
+`%APPDATA%\nameblur`, macOS: `~/Library/Application Support/nameblur`,
+Linux: `$XDG_CONFIG_HOME/nameblur`):
+
+```json
+{
+  "version": 1,
+  "rules": [
+    {
+      "name": "care-coordination call",
+      "pattern": "{date}_{call_type}_{patient_first}_{patient_last_initial}_{cc_first}",
+      "replacements": {
+        "patient_first": "the patient",
+        "cc_first": "CC"
+      }
+    }
+  ]
+}
+```
+
+With that rule, a file named `20Apr2026_ccm01_Sehaj_G_Bob.mp3` is parsed as
+date `20Apr2026`, call type `ccm01`, patient `Sehaj` and care coordinator
+`Bob` — so "Sehaj" is caught even if NER misses him and becomes
+"the patient", and "Bob" becomes "CC". Notes on the pattern syntax:
+
+- Tokens are separated by `_`. `{field}` captures one token; anything else is
+  a literal that must match (case-insensitive).
+- Only fields listed under `replacements` turn into name assignments; the
+  rest (`{date}`, `{call_type}`, …) just describe the layout.
+- The first rule that fits a file's name wins; add one rule per variant.
+- A field whose name starts with `date` must contain a digit, so ordinary
+  multi-word file names don't match by accident.
+- Short replacement words splice better: a long phrase has to be sped up to
+  fit the gap a short name left ("CC" beats "care coordinator").
+
+Files that match no rule (or no rules file at all) are processed exactly as
+before.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

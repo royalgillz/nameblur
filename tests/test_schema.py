@@ -31,6 +31,20 @@ def test_default_replacements_are_distinct_per_name():
     assert doc.replacements["John"] != doc.replacements["Mary"]
 
 
+def test_default_replacements_are_neutral_person_labels():
+    doc = make_doc()
+    doc.assign_default_replacements()
+    assert doc.replacements == {"John": "Person A", "Mary": "Person B"}
+
+
+def test_default_replacements_skip_labels_already_in_use():
+    doc = make_doc()
+    doc.replacements = {"Mary": "Person A"}
+    doc.assign_default_replacements()
+    assert doc.replacements["John"] == "Person B"
+    assert doc.replacements["Mary"] == "Person A"
+
+
 def test_version_mismatch_rejected(tmp_path):
     p = tmp_path / "d.json"
     p.write_text('{"version": 99, "detections": []}', encoding="utf-8")
